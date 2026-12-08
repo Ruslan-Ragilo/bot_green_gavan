@@ -15,6 +15,7 @@ import { makerPanelComposer } from './handlers/makerPanel.js';
 import { servicesComposer } from './handlers/services.js';
 import { servicePanelComposer } from './handlers/servicePanel.js';
 import { signalsComposer } from './handlers/signals.js';
+import { omaComposer } from './handlers/oma.js';
 import { resetPendingInputMiddleware } from './utils/pendingInput.js';
 import { reportError } from './services/errorReporter.js';
 import { USER_COMMANDS, ADMIN_COMMANDS, syncMakerCommands, syncServiceProviderCommands } from './services/botCommands.js';
@@ -94,6 +95,7 @@ export function createBot() {
   bot.use(servicesComposer);
   bot.use(servicePanelComposer);
   bot.use(signalsComposer);
+  bot.use(omaComposer);
 
   // Предзаказы в кафе: подключаются только при FEATURE_PREORDERS=true
   if (config.preordersEnabled) {

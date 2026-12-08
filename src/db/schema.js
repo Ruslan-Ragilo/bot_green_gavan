@@ -314,4 +314,14 @@ CREATE TABLE IF NOT EXISTS service_events (
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_service_events ON service_events(provider_id, type, created_at);
+
+-- Аналитика раздела «ОМА — акции и листовки»
+CREATE TABLE IF NOT EXISTS oma_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  type TEXT NOT NULL,              -- view_section | view_leaflet | flip_leaflet
+  page INTEGER,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_oma_events ON oma_events(type, created_at);
 `;

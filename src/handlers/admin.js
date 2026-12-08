@@ -16,6 +16,7 @@ import {
   cancelOrderByAdmin,
 } from '../db/repositories/orders.js';
 import { getTotalUsersCount, getAllUserIds, getUsersStatistics } from '../db/repositories/users.js';
+import { getOmaStatistics } from '../db/repositories/omaStats.js';
 import { escapeMarkdown, formatPrice } from '../utils/text.js';
 import { checkAndUpdateTransportSchedules } from '../jobs/transportUpdater.js';
 import { renderScreen } from '../utils/cleanChat.js';
@@ -100,6 +101,7 @@ adminComposer.callbackQuery('admin:stats', async (ctx) => {
 
   const userStats = getUsersStatistics();
   const orderStats = getOrdersStatistics();
+  const omaStats = getOmaStatistics();
 
   const routeNames = {
     '200c': '🚌 Автобус 200С',
@@ -136,7 +138,12 @@ adminComposer.callbackQuery('admin:stats', async (ctx) => {
     `• Ожидают принятия кухней: *${orderStats.active.sent_count || 0}*\n` +
     `• Готовятся: *${orderStats.active.accepted_count || 0}*\n` +
     `• Готовы к выдаче жильцу: *${orderStats.active.ready_count || 0}*`
-    ) : `🧺 *Мастера:* ${makersSummary()}`)
+    ) : `🧺 *Мастера:* ${makersSummary()}`) +
+    `\n\n🛠 *ОМА (акции и листовки):*\n` +
+    `• За 7 дней: раздел — *${omaStats.week.view_section.people}* чел. (${omaStats.week.view_section.total} раз), ` +
+    `листовка — *${omaStats.week.view_leaflet.people}* чел. (листаний: *${omaStats.week.flip_leaflet.total}*)\n` +
+    `• За всё время: раздел — *${omaStats.allTime.view_section.people}* чел., ` +
+    `листовка — *${omaStats.allTime.view_leaflet.people}* чел. (листаний: *${omaStats.allTime.flip_leaflet.total}*)`
   );
 
   const keyboard = new InlineKeyboard()

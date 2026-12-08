@@ -13,6 +13,7 @@ export const USER_COMMANDS = [
   { command: 'start', description: '🏠 Главное меню' },
   { command: 'transport', description: '🚌 Расписание транспорта' },
   { command: 'services', description: '💅 Услуги и красота' },
+  { command: 'oma', description: '🛠 ОМА — акции и листовки' },
   { command: 'support', description: '❤️ Поддержка проекта и связь' },
 ];
 
@@ -60,6 +61,7 @@ async function syncUserRoleCommands(api, userId) {
     commands.push(
       { command: 'transport', description: '🚌 Расписание транспорта' },
       { command: 'services', description: '💅 Услуги и красота' },
+      { command: 'oma', description: '🛠 ОМА — акции и листовки' },
       { command: 'support', description: '❤️ Поддержка проекта и связь' },
     );
     await api.setMyCommands(commands, { scope });
