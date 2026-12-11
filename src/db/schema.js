@@ -249,6 +249,28 @@ CREATE TABLE IF NOT EXISTS signal_mutes (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+-- «Акции и скидки»: отдельный промо-канал рассылок (отправляет только администратор).
+-- Подписаны все по умолчанию; храним только отписавшихся.
+CREATE TABLE IF NOT EXISTS promos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  entities TEXT,
+  photo TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
+  created_at TEXT DEFAULT (datetime('now')),
+  published_at TEXT DEFAULT (datetime('now')),
+  expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_promos_status ON promos(status, published_at);
+
+-- Кто отключил уведомления «Акции и скидки»
+CREATE TABLE IF NOT EXISTS promo_mutes (
+  user_id INTEGER PRIMARY KEY,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 -- «Услуги и красота»: мастера и специалисты ЖК (маникюр, массаж, брови и т.д.)
 CREATE TABLE IF NOT EXISTS service_providers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

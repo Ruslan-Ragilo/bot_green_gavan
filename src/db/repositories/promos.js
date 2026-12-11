@@ -1,0 +1,83 @@
+/**
+ * Репозиторий для «🎁 Акции и скидки (уведомления)» — отдельный промо-канал рассылок.
+ * Отправляет только администратор. Подписаны все по умолчанию, храним только отписавшихся.
+ */
+import { db } from '../index.js';
+
+const PROMO_TTL_DAYS = 30;
+
+const toJson = (value) => (value && value.length ? JSON.stringify(value) : null);
+
+function parseJson(value, fallback) {
+  if (!value) return fallback;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+function mapPromo(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    entities: parseJson(row.entities, []),
+  };
+}
+
+export function getPromo(id) {
+  return mapPromo(db.prepare('SELECT * FROM promos WHERE id = ?').get(id));
+}
+
+export function createPromo({ userId, authorName = 'Администратор', text, entities = [], photo = null }) {
+  const info = db.prepare(`
+    INSERT INTO promos (user_id, author_name, text, entities, photo, status, published_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now', '+${PROMO_TTL_DAYS} days'))
+  `).run(userId, authorName, text, toJson(entities), photo);
+  return getPromo(info.lastInsertRowid);
+}
+
+export function closePromo(id) {
+  db.prepare("UPDATE promos SET status = 'closed' WHERE id = ?").run(id);
+  return getPromo(id);
+}
+
+export function getActivePromos(limit = 20) {
+  return db.prepare(`
+    SELECT * FROM promos
+    WHERE status = 'active'
+      AND (expires_at IS NULL OR expires_at > datetime('now'))
+    ORDER BY published_at DESC, id DESC
+    LIMIT ?
+  `).all(limit).map(mapPromo);
+}
+
+export function isPromosMuted(userId) {
+  const row = db.prepare('SELECT 1 FROM promo_mutes WHERE user_id = ?').get(userId);
+  return Boolean(row);
+}
+
+export function setPromosMuted(userId, muted) {
+  if (muted) {
+    db.prepare('INSERT OR IGNORE INTO promo_mutes (user_id) VALUES (?)').run(userId);
+  } else {
+    db.prepare('DELETE FROM promo_mutes WHERE user_id = ?').run(userId);
+  }
+}
+
+export function getPromoRecipientIds() {
+  return db.prepare(`
+    SELECT telegram_id FROM users
+    WHERE telegram_id > 0
+      AND telegram_id NOT IN (SELECT user_id FROM promo_mutes)
+  `).all().map(r => r.telegram_id);
+}
+
+export function getPromoSubscribersCount() {
+  const row = db.prepare(`
+    SELECT COUNT(*) AS count FROM users
+    WHERE telegram_id > 0
+      AND telegram_id NOT IN (SELECT user_id FROM promo_mutes)
+  `).get();
+  return row?.count || 0;
+}

@@ -40,6 +40,7 @@ function adminMenuKeyboard() {
     .text('💅 Услуги и красота', 'srva:hub').row()
     .text('📊 Статистика бота', 'admin:stats').row()
     .text('📢 Рассылка', 'admin:broadcast_prompt').row()
+    .text('🎁 Акции и скидки (промо)', 'promo:new').row()
     .text('🚌 Обновить расписание', 'admin:update_transport').row();
   if (config.preordersEnabled) {
     kb.text('⏸ Приём заказов', 'admin:places_pause').text('🚫 Стоп-лист', 'admin:stop_list').row()

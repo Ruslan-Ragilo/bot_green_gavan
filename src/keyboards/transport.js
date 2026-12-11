@@ -32,6 +32,9 @@ export function transportMenuKeyboard(cartTotalQuantity = 0) {
   // 5. Акции и листовки ОМА
   keyboard.text('🛠 ОМА — акции и листовки', 'oma:home').row();
 
+  // 5.1. Промо-рассылка «Акции и скидки» (уведомления, с отпиской)
+  keyboard.text('🎁 Акции и скидки (уведомления)', 'promo:home').row();
+
   // 6. Важные объявления, потеряшки и помощь соседям
   keyboard.text('🔔 Сигнал Гавани (сообщить всем)', 'sig:home').row();
 

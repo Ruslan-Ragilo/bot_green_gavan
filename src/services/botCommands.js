@@ -14,6 +14,7 @@ export const USER_COMMANDS = [
   { command: 'transport', description: '🚌 Расписание транспорта' },
   { command: 'services', description: '💅 Услуги и красота' },
   { command: 'oma', description: '🛠 ОМА — акции и листовки' },
+  { command: 'stop_ads', description: '🔕 Отписаться от акций' },
   { command: 'support', description: '❤️ Поддержка проекта и связь' },
 ];
 
@@ -29,6 +30,7 @@ export const MAKER_COMMANDS = [
 // Админу в меню — только входы; остальное (/makers, /analytics, /broadcast) работает, но доступно кнопками в /admin
 export const ADMIN_COMMANDS = [
   { command: 'admin', description: '👑 Админ-панель' },
+  { command: 'promo', description: '🎁 Рассылка акций (промо)' },
   { command: 'start', description: '🏠 Главное меню' },
   { command: 'master', description: '🧑‍🍳 Кабинет мастера' },
   { command: 'services_cabinet', description: '✨ Кабинет услуг' },

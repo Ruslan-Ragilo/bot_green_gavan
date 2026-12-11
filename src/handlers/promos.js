@@ -1,0 +1,299 @@
+/**
+ * «🎁 Акции и скидки (уведомления)» — отдельный промо-канал рассылок.
+ * Отправляет только администратор (/promo или кнопка в админке). Подписаны все по умолчанию,
+ * в каждом сообщении — кнопка «Отписаться». Сервисный «Сигнал Гавани» живёт отдельно.
+ */
+import { Composer, InlineKeyboard } from 'grammy';
+import { isAdmin } from '../../config.js';
+import {
+  createPromo,
+  getPromo,
+  getActivePromos,
+  closePromo,
+  isPromosMuted,
+  setPromosMuted,
+  getPromoRecipientIds,
+  getPromoSubscribersCount,
+} from '../db/repositories/promos.js';
+import { formatWhen } from '../services/makers.js';
+import { rich, cleanEntities } from '../utils/richText.js';
+import { renderScreen } from '../utils/cleanChat.js';
+import { setPendingInput, getPendingInput, clearPendingInput } from '../utils/pendingInput.js';
+
+export const promoComposer = new Composer();
+
+const CAPTION_LIMIT = 1024;
+const MAX_LIST_BUTTONS = 15;
+const SEND_DELAY_MS = 35;
+
+function show(ctx, built, keyboard, options = {}) {
+  return renderScreen(ctx, built.text, { entities: built.entities, reply_markup: keyboard }, options);
+}
+
+function promoPreviewTitle(text) {
+  const firstLine = String(text || '').split('\n').map(s => s.trim()).find(Boolean) || 'Акция';
+  return firstLine.length > 36 ? `${firstLine.slice(0, 35).trim()}…` : firstLine;
+}
+
+function buildPromoPushContent(promo) {
+  const r = rich()
+    .bold('🎁 Акция').nl(2)
+    .rich(promo.text, promo.entities)
+    .nl(2)
+    .italic('🔕 Не хочешь получать такие сообщения — отпишись кнопкой ниже или командой /stop_ads');
+  return r.build(promo.photo ? CAPTION_LIMIT : 4096);
+}
+
+function buildPromoPushKeyboard() {
+  return new InlineKeyboard().text('🔕 Отписаться от акций', 'promo:mute_push');
+}
+
+async function sendPromoMessage(api, chatId, promo, kb) {
+  const built = buildPromoPushContent(promo);
+  if (promo.photo) {
+    try {
+      return await api.sendPhoto(chatId, promo.photo, {
+        caption: built.text,
+        caption_entities: built.entities,
+        reply_markup: kb,
+      });
+    } catch (_) {
+      return await api.sendMessage(chatId, built.text, { entities: built.entities, reply_markup: kb });
+    }
+  }
+  return await api.sendMessage(chatId, built.text, { entities: built.entities, reply_markup: kb });
+}
+
+// Массовая отправка акции всем подписанным жильцам
+async function broadcastPromo(api, promo) {
+  const recipients = getPromoRecipientIds();
+  const kb = buildPromoPushKeyboard();
+  let sent = 0;
+  let failed = 0;
+
+  for (const recipientId of recipients) {
+    try {
+      await sendPromoMessage(api, recipientId, promo, kb);
+      sent += 1;
+    } catch (_) {
+      failed += 1;
+    }
+    if (SEND_DELAY_MS > 0) {
+      await new Promise(resolve => setTimeout(resolve, SEND_DELAY_MS));
+    }
+  }
+
+  console.log(`🎁 [Promo #${promo.id}] Рассылка завершена: доставлено ${sent}/${recipients.length} (ошибок: ${failed})`);
+  return { sent, failed, total: recipients.length };
+}
+
+// ── Главный экран раздела ─────────────────────────────────
+
+export async function showPromosHome(ctx) {
+  const userId = ctx.from.id;
+  const active = getActivePromos(MAX_LIST_BUTTONS);
+  const muted = isPromosMuted(userId);
+  const subsCount = getPromoSubscribersCount();
+
+  const r = rich()
+    .bold('🎁 Акции и скидки').nl(2)
+    .plain('Скидки и акции от магазинов и сервисов прямо в личку — без спама, изредка:').nl()
+    .plain('• старт акций и напоминания об окончании;').nl()
+    .plain('• что выгодно брать и где подвох.')
+    .nl(2).italic(`👥 Получают акции: ${subsCount} чел.`);
+
+  const kb = new InlineKeyboard();
+  if (active.length > 0) {
+    r.nl(2).bold('📋 Актуальные акции:');
+    for (const p of active) {
+      kb.text(`🎁 ${promoPreviewTitle(p.text)}`, `promo:v:${p.id}`).row();
+    }
+  } else {
+    r.nl(2).italic('Сейчас активных акций нет.');
+  }
+
+  kb.text(muted ? '🔕 Уведомления: ВЫКЛ (включить)' : '🔔 Уведомления: ВКЛ', 'promo:mute').row();
+  kb.text('◀️ В главное меню', 'menu:main');
+
+  return show(ctx, r.build(4096), kb);
+}
+
+promoComposer.callbackQuery('promo:home', async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await showPromosHome(ctx);
+});
+
+// ── Переключение уведомлений ──────────────────────────────
+
+promoComposer.callbackQuery('promo:mute', async (ctx) => {
+  const userId = ctx.from.id;
+  const nowMuted = !isPromosMuted(userId);
+  setPromosMuted(userId, nowMuted);
+  await ctx.answerCallbackQuery({
+    text: nowMuted ? '🔕 Уведомления об акциях отключены' : '🔔 Уведомления об акциях включены!',
+  });
+  await showPromosHome(ctx);
+});
+
+promoComposer.callbackQuery('promo:mute_push', async (ctx) => {
+  setPromosMuted(ctx.from.id, true);
+  await ctx.answerCallbackQuery({
+    text: '🔕 Отписался от акций. Включить обратно: главное меню → «Акции и скидки».',
+    show_alert: true,
+  });
+  // Убираем кнопку отписки с этого сообщения
+  const rows = ctx.callbackQuery.message?.reply_markup?.inline_keyboard;
+  if (rows) {
+    const filtered = rows
+      .map(row => row.filter(b => b.callback_data !== 'promo:mute_push'))
+      .filter(row => row.length > 0);
+    await ctx.editMessageReplyMarkup({
+      reply_markup: filtered.length ? { inline_keyboard: filtered } : undefined,
+    }).catch(() => {});
+  }
+});
+
+// ── Отписка/подписка командами ─────────────────────────────
+
+promoComposer.command('stop_ads', async (ctx) => {
+  if (ctx.chat?.type !== 'private') return;
+  setPromosMuted(ctx.from.id, true);
+  await renderScreen(ctx, '🔕 Акции отключены.\n\nВернуть можно в любой момент: главное меню → «Акции и скидки» → «Уведомления: ВКЛ».', {
+    reply_markup: new InlineKeyboard()
+      .text('🎁 Акции и скидки', 'promo:home').row()
+      .text('🏠 В главное меню', 'menu:main'),
+  });
+});
+
+promoComposer.command('ads_on', async (ctx) => {
+  if (ctx.chat?.type !== 'private') return;
+  setPromosMuted(ctx.from.id, false);
+  await renderScreen(ctx, '🔔 Снова подписал тебя на акции!\n\nПришлю следующую рассылку, как только она появится.', {
+    reply_markup: new InlineKeyboard().text('🏠 В главное меню', 'menu:main'),
+  });
+});
+
+// ── Просмотр одной акции ──────────────────────────────────
+
+promoComposer.callbackQuery(/^promo:v:(\d+)$/, async (ctx) => {
+  const promo = getPromo(Number(ctx.match[1]));
+  if (!promo || promo.status !== 'active') {
+    await ctx.answerCallbackQuery({ text: 'Акция уже закрыта или устарела' });
+    return showPromosHome(ctx);
+  }
+  await ctx.answerCallbackQuery();
+
+  const r = rich()
+    .bold('🎁 Акция').nl(2)
+    .rich(promo.text, promo.entities);
+  if (promo.published_at) {
+    r.nl(2).italic(`Опубликовано · ${formatWhen(promo.published_at)}`);
+  }
+
+  const kb = new InlineKeyboard();
+  if (isAdmin(ctx.from.id)) {
+    kb.text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row();
+  }
+  kb.text('◀️ К списку акций', 'promo:home');
+
+  const limit = promo.photo ? CAPTION_LIMIT : 4096;
+  return show(ctx, r.build(limit), kb, promo.photo ? { photo: promo.photo } : {});
+});
+
+promoComposer.callbackQuery(/^promo:close:(\d+)$/, async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: '⛔ Только администратор', show_alert: true });
+  closePromo(Number(ctx.match[1]));
+  await ctx.answerCallbackQuery({ text: '✅ Акция закрыта' });
+  await showPromosHome(ctx);
+});
+
+// ── Создание рассылки (только админ) ──────────────────────
+
+async function promptPromo(ctx) {
+  setPendingInput(ctx.from.id, 'promo_create');
+  return show(ctx, rich()
+    .bold('🎁 Новая рассылка акции').nl(2)
+    .plain('Пришлите одним сообщением текст акции (можно с фото и форматированием) — он уйдёт всем подписанным жильцам.')
+    .build(), new InlineKeyboard().text('✖️ Отмена', 'admin:main'));
+}
+
+promoComposer.callbackQuery('promo:new', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: '⛔ Доступ запрещён', show_alert: true });
+  await ctx.answerCallbackQuery();
+  await promptPromo(ctx);
+});
+
+promoComposer.command('promo', async (ctx) => {
+  if (ctx.chat?.type !== 'private' || !isAdmin(ctx.from?.id)) return;
+  const text = ctx.match?.trim();
+  if (!text) {
+    await promptPromo(ctx);
+    return;
+  }
+
+  const promo = createPromo({ userId: ctx.from.id, authorName: 'Администратор', text });
+  await show(ctx, rich()
+    .bold('🎁 Рассылка акции запущена…').nl(2)
+    .plain('Отправляю всем подписанным жильцам.')
+    .build(), new InlineKeyboard().text('◀️ В админку', 'admin:main'));
+
+  const stats = await broadcastPromo(ctx.api, promo);
+  await ctx.api.sendMessage(
+    ctx.from.id,
+    `✅ Акция #${promo.id} разослана: *${stats.sent}* из *${stats.total}* (ошибок: ${stats.failed})`,
+    {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard()
+        .text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row()
+        .text('🎁 Открыть «Акции и скидки»', 'promo:home'),
+    }
+  ).catch(() => {});
+});
+
+// Приём текста/фото новой акции после кнопки или /promo без текста
+promoComposer.on(['message:photo', 'message:text'], async (ctx, next) => {
+  if (ctx.chat?.type !== 'private' || !isAdmin(ctx.from?.id)) return next();
+  const state = getPendingInput(ctx.from.id, 'promo_create');
+  if (!state) return next();
+
+  const msg = ctx.message;
+  if (msg.text?.startsWith('/')) return next();
+
+  const photo = msg.photo ? msg.photo[msg.photo.length - 1].file_id : null;
+  const rawText = (msg.caption || msg.text || '').trim();
+  const rawEntities = msg.caption ? msg.caption_entities : msg.entities;
+  const entities = cleanEntities(rawEntities);
+
+  if (rawText.length < 3) {
+    return show(ctx, rich()
+      .bold('🎁 Новая рассылка акции').nl(2)
+      .plain('⚠️ Текст слишком короткий. Напишите хотя бы пару слов, можно с фото.')
+      .build(), new InlineKeyboard().text('✖️ Отмена', 'admin:main'));
+  }
+
+  clearPendingInput(ctx.from.id);
+  const promo = createPromo({
+    userId: ctx.from.id,
+    authorName: 'Администратор',
+    text: rawText,
+    entities,
+    photo,
+  });
+
+  await show(ctx, rich()
+    .bold('🎁 Рассылка акции запущена…').nl(2)
+    .plain('Отправляю всем подписанным жильцам.')
+    .build(), new InlineKeyboard().text('◀️ В админку', 'admin:main'));
+
+  const stats = await broadcastPromo(ctx.api, promo);
+  await ctx.api.sendMessage(
+    ctx.from.id,
+    `✅ Акция #${promo.id} разослана: *${stats.sent}* из *${stats.total}* (ошибок: ${stats.failed})`,
+    {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard()
+        .text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row()
+        .text('🎁 Открыть «Акции и скидки»', 'promo:home'),
+    }
+  ).catch(() => {});
+});
