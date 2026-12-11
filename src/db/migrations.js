@@ -102,6 +102,7 @@ export function runMigrations(db) {
   addMissingColumns(db, 'orders', ORDER_COLUMNS);
   addMissingColumns(db, 'makers', { cover_photo: 'TEXT', notified_stock: 'TEXT' });
   addMissingColumns(db, 'maker_items', { variants: 'TEXT', published: 'INTEGER NOT NULL DEFAULT 1', sort_order: 'INTEGER' });
+  addMissingColumns(db, 'promos', { link: 'TEXT' });
   // Порядок по умолчанию — как раньше, по номеру позиции
   db.exec('UPDATE maker_items SET sort_order = id WHERE sort_order IS NULL');
   allowNoShowStatus(db);

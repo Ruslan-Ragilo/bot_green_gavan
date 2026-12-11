@@ -29,11 +29,11 @@ export function getPromo(id) {
   return mapPromo(db.prepare('SELECT * FROM promos WHERE id = ?').get(id));
 }
 
-export function createPromo({ userId, authorName = 'Администратор', text, entities = [], photo = null }) {
+export function createPromo({ userId, authorName = 'Администратор', text, entities = [], photo = null, link = null }) {
   const info = db.prepare(`
-    INSERT INTO promos (user_id, author_name, text, entities, photo, status, published_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now', '+${PROMO_TTL_DAYS} days'))
-  `).run(userId, authorName, text, toJson(entities), photo);
+    INSERT INTO promos (user_id, author_name, text, entities, photo, link, status, published_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now', '+${PROMO_TTL_DAYS} days'))
+  `).run(userId, authorName, text, toJson(entities), photo, link);
   return getPromo(info.lastInsertRowid);
 }
 
@@ -89,6 +89,33 @@ export function getUndeliveredPromosForUser(userId, limit = 3) {
     ORDER BY p.published_at DESC, p.id DESC
     LIMIT ?
   `).all(userId, limit).map(mapPromo);
+}
+
+// Зафиксировать клик по кнопке «Показать ссылку»
+export function markPromoClick(userId, promoId) {
+  db.prepare('INSERT INTO promo_clicks (user_id, promo_id) VALUES (?, ?)').run(userId, promoId);
+}
+
+// Статистика кликов по одной акции
+export function getPromoClickStats(promoId) {
+  return db.prepare(`
+    SELECT COUNT(*) AS total, COUNT(DISTINCT user_id) AS people
+    FROM promo_clicks WHERE promo_id = ?
+  `).get(promoId) || { total: 0, people: 0 };
+}
+
+// Сводка по активным акциям: доставлено, клики, сколько человек
+export function getPromoAnalytics(limit = 10) {
+  return db.prepare(`
+    SELECT p.id, p.text, p.published_at,
+      (SELECT COUNT(*) FROM promo_deliveries d WHERE d.promo_id = p.id) AS delivered,
+      (SELECT COUNT(*) FROM promo_clicks c WHERE c.promo_id = p.id) AS clicks,
+      (SELECT COUNT(DISTINCT c.user_id) FROM promo_clicks c WHERE c.promo_id = p.id) AS people
+    FROM promos p
+    WHERE p.status = 'active'
+    ORDER BY p.published_at DESC, p.id DESC
+    LIMIT ?
+  `).all(limit);
 }
 
 export function getPromoRecipientIds() {

@@ -16,6 +16,7 @@ import {
   getPromoSubscribersCount,
   markPromoDelivered,
   getUndeliveredPromosForUser,
+  markPromoClick,
 } from '../db/repositories/promos.js';
 import { formatWhen } from '../services/makers.js';
 import { rich, cleanEntities } from '../utils/richText.js';
@@ -37,6 +38,17 @@ function promoPreviewTitle(text) {
   return firstLine.length > 36 ? `${firstLine.slice(0, 35).trim()}…` : firstLine;
 }
 
+// Достаём ссылку из сообщения админа: text_link / url-сущность или голый http(s)-URL в тексте
+export function extractLink(text, entities = []) {
+  for (const e of entities || []) {
+    if (e.type === 'text_link' && e.url) return e.url;
+    if (e.type === 'url' && e.url) return e.url;
+    if (e.type === 'url') return text.slice(e.offset, e.offset + e.length);
+  }
+  const match = String(text || '').match(/https?:\/\/\S+/i);
+  return match ? match[0].replace(/[),.!?;]+$/, '') : null;
+}
+
 function buildPromoPushContent(promo) {
   const r = rich()
     .bold('🎁 Акция').nl(2)
@@ -46,8 +58,13 @@ function buildPromoPushContent(promo) {
   return r.build(promo.photo ? CAPTION_LIMIT : 4096);
 }
 
-function buildPromoPushKeyboard() {
-  return new InlineKeyboard().text('🔕 Отписаться от акций', 'promo:mute_push');
+function buildPromoPushKeyboard(promo) {
+  const kb = new InlineKeyboard();
+  if (promo?.link) {
+    kb.text('🔗 Показать ссылку', `promo:link:${promo.id}`).row();
+  }
+  kb.text('🔕 Отписаться от акций', 'promo:mute_push');
+  return kb;
 }
 
 async function sendPromoMessage(api, chatId, promo, kb) {
@@ -69,7 +86,7 @@ async function sendPromoMessage(api, chatId, promo, kb) {
 // Массовая отправка акции всем подписанным жильцам
 async function broadcastPromo(api, promo) {
   const recipients = getPromoRecipientIds();
-  const kb = buildPromoPushKeyboard();
+  const kb = buildPromoPushKeyboard(promo);
   let sent = 0;
   let failed = 0;
 
@@ -102,10 +119,9 @@ export async function deliverActivePromosToUser(ctx) {
   const promos = getUndeliveredPromosForUser(userId, 3);
   if (promos.length === 0) return;
 
-  const kb = buildPromoPushKeyboard();
   for (const promo of promos) {
     try {
-      await sendPromoMessage(ctx.api, userId, promo, kb);
+      await sendPromoMessage(ctx.api, userId, promo, buildPromoPushKeyboard(promo));
       markPromoDelivered(userId, promo.id, 'start');
     } catch (_) {
       // /start не должен падать из-за акции — повторим при следующем заходе
@@ -217,6 +233,9 @@ promoComposer.callbackQuery(/^promo:v:(\d+)$/, async (ctx) => {
   }
 
   const kb = new InlineKeyboard();
+  if (promo.link) {
+    kb.text('🔗 Показать ссылку', `promo:link:${promo.id}`).row();
+  }
   if (isAdmin(ctx.from.id)) {
     kb.text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row();
   }
@@ -233,13 +252,36 @@ promoComposer.callbackQuery(/^promo:close:(\d+)$/, async (ctx) => {
   await showPromosHome(ctx);
 });
 
+// Клик по «🔗 Показать ссылку»: пишем аналитику и заменяем кнопку на реальный URL
+promoComposer.callbackQuery(/^promo:link:(\d+)$/, async (ctx) => {
+  const promo = getPromo(Number(ctx.match[1]));
+  if (!promo || !promo.link) {
+    return ctx.answerCallbackQuery({ text: 'Ссылка недоступна', show_alert: true });
+  }
+
+  markPromoClick(ctx.from.id, promo.id);
+
+  const rows = ctx.callbackQuery.message?.reply_markup?.inline_keyboard;
+  if (rows) {
+    const keyboard = rows.map(row => row.map(btn =>
+      btn.callback_data === `promo:link:${promo.id}`
+        ? { text: '🔗 Открыть акцию', url: promo.link }
+        : btn
+    ));
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: keyboard } }).catch(() => {});
+  }
+
+  await ctx.answerCallbackQuery({ text: 'Ссылка ниже 👇' });
+});
+
 // ── Создание рассылки (только админ) ──────────────────────
 
 async function promptPromo(ctx) {
   setPendingInput(ctx.from.id, 'promo_create');
   return show(ctx, rich()
     .bold('🎁 Новая рассылка акции').nl(2)
-    .plain('Пришлите одним сообщением текст акции (можно с фото и форматированием) — он уйдёт всем подписанным жильцам.')
+    .plain('Пришлите одним сообщением текст акции (можно с фото и форматированием) — он уйдёт всем подписанным жильцам.').nl(2)
+    .italic('Если добавить ссылку (https://…), под сообщением появится кнопка «🔗 Показать ссылку» — по ней мы посчитаем клики.')
     .build(), new InlineKeyboard().text('✖️ Отмена', 'admin:main'));
 }
 
@@ -257,7 +299,7 @@ promoComposer.command('promo', async (ctx) => {
     return;
   }
 
-  const promo = createPromo({ userId: ctx.from.id, authorName: 'Администратор', text });
+  const promo = createPromo({ userId: ctx.from.id, authorName: 'Администратор', text, link: extractLink(text) });
   await show(ctx, rich()
     .bold('🎁 Рассылка акции запущена…').nl(2)
     .plain('Отправляю всем подписанным жильцам.')
@@ -304,6 +346,7 @@ promoComposer.on(['message:photo', 'message:text'], async (ctx, next) => {
     text: rawText,
     entities,
     photo,
+    link: extractLink(rawText, rawEntities),
   });
 
   await show(ctx, rich()

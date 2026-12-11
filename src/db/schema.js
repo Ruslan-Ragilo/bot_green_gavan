@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS promos (
   text TEXT NOT NULL,
   entities TEXT,
   photo TEXT,
+  link TEXT,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
   created_at TEXT DEFAULT (datetime('now')),
   published_at TEXT DEFAULT (datetime('now')),
@@ -281,6 +282,15 @@ CREATE TABLE IF NOT EXISTS promo_deliveries (
   PRIMARY KEY (user_id, promo_id)
 );
 CREATE INDEX IF NOT EXISTS idx_promo_deliveries_promo ON promo_deliveries(promo_id);
+
+-- Клики по кнопке «Показать ссылку»: кто и по какой акции нажал
+CREATE TABLE IF NOT EXISTS promo_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  promo_id INTEGER NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_promo_clicks_promo ON promo_clicks(promo_id);
 
 -- «Услуги и красота»: мастера и специалисты ЖК (маникюр, массаж, брови и т.д.)
 CREATE TABLE IF NOT EXISTS service_providers (

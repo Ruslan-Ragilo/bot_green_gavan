@@ -17,6 +17,7 @@ import {
 } from '../db/repositories/orders.js';
 import { getTotalUsersCount, getAllUserIds, getUsersStatistics } from '../db/repositories/users.js';
 import { getOmaStatistics } from '../db/repositories/omaStats.js';
+import { getPromoAnalytics, getPromoSubscribersCount } from '../db/repositories/promos.js';
 import { escapeMarkdown, formatPrice } from '../utils/text.js';
 import { checkAndUpdateTransportSchedules } from '../jobs/transportUpdater.js';
 import { renderScreen } from '../utils/cleanChat.js';
@@ -55,6 +56,31 @@ function makersSummary() {
   const pending = makers.filter(m => m.status === 'pending').length;
   const items = makers.reduce((sum, m) => sum + (m.items_count || 0), 0);
   return `активных ${active}, на рассмотрении ${pending}, позиций ${items}`;
+}
+
+function shorten(text, n = 28) {
+  const s = String(text || '').split('\n').map(t => t.trim()).find(Boolean) || 'Акция';
+  return s.length > n ? `${s.slice(0, n - 1).trim()}…` : s;
+}
+
+// Блок «Акции и скидки» в статистике: доставки, клики по кнопке и конверсия
+function promoStatsText() {
+  const total = getTotalUsersCount();
+  const subs = getPromoSubscribersCount();
+  const lines = [`• Получают: *${subs}* · отписались: *${Math.max(total - subs, 0)}*`];
+
+  const promos = getPromoAnalytics(5);
+  if (promos.length === 0) {
+    lines.push('• активных акций нет');
+    return lines.join('\n');
+  }
+
+  for (const p of promos) {
+    const title = escapeMarkdown(shorten(p.text));
+    const conv = p.delivered > 0 ? Math.round((p.people / p.delivered) * 100) : 0;
+    lines.push(`• «${title}»: доставлено *${p.delivered}*, нажали *${p.people}* чел. (кликов *${p.clicks}*, ${conv}%)`);
+  }
+  return lines.join('\n');
 }
 
 function adminMainText() {
@@ -144,7 +170,9 @@ adminComposer.callbackQuery('admin:stats', async (ctx) => {
     `• За 7 дней: раздел — *${omaStats.week.view_section.people}* чел. (${omaStats.week.view_section.total} раз), ` +
     `листовка — *${omaStats.week.view_leaflet.people}* чел. (листаний: *${omaStats.week.flip_leaflet.total}*)\n` +
     `• За всё время: раздел — *${omaStats.allTime.view_section.people}* чел., ` +
-    `листовка — *${omaStats.allTime.view_leaflet.people}* чел. (листаний: *${omaStats.allTime.flip_leaflet.total}*)`
+    `листовка — *${omaStats.allTime.view_leaflet.people}* чел. (листаний: *${omaStats.allTime.flip_leaflet.total}*)\n\n` +
+    `🎁 *Акции и скидки:*\n` +
+    promoStatsText()
   );
 
   const keyboard = new InlineKeyboard()
