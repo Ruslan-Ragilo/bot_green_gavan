@@ -49,6 +49,32 @@ export function extractLink(text, entities = []) {
   return match ? match[0].replace(/[),.!?;]+$/, '') : null;
 }
 
+// Убираем ссылку из текста, чтобы клики шли через кнопку (её мы считаем),
+// а не через автоссылку в тексте. Смещения entities корректируем.
+export function stripLinkFromText(text, entities, link) {
+  if (!link) return { text, entities };
+  const idx = String(text).indexOf(link);
+  if (idx === -1) return { text, entities };
+
+  const end = idx + link.length;
+  const newText = text.slice(0, idx) + text.slice(end);
+  // Если от акции осталась одна ссылка — не оставляем пустое сообщение
+  if (newText.trim().length < 3) return { text, entities };
+
+  const shift = link.length;
+  const newEntities = (entities || [])
+    .map(e => {
+      const start = e.offset;
+      const finish = e.offset + e.length;
+      if (finish <= idx) return e;
+      if (start >= end) return { ...e, offset: start - shift };
+      return null; // пересекается с удалённой ссылкой
+    })
+    .filter(Boolean);
+
+  return { text: newText, entities: newEntities };
+}
+
 function buildPromoPushContent(promo) {
   const r = rich()
     .bold('🎁 Акция').nl(2)
@@ -281,7 +307,7 @@ async function promptPromo(ctx) {
   return show(ctx, rich()
     .bold('🎁 Новая рассылка акции').nl(2)
     .plain('Пришлите одним сообщением текст акции (можно с фото и форматированием) — он уйдёт всем подписанным жильцам.').nl(2)
-    .italic('Если добавить ссылку (https://…), под сообщением появится кнопка «🔗 Показать ссылку» — по ней мы посчитаем клики.')
+    .italic('Ссылку можно вставить в текст — бот спрячет её в кнопку «🔗 Показать ссылку», и клики по ней мы посчитаем.')
     .build(), new InlineKeyboard().text('✖️ Отмена', 'admin:main'));
 }
 
@@ -299,7 +325,14 @@ promoComposer.command('promo', async (ctx) => {
     return;
   }
 
-  const promo = createPromo({ userId: ctx.from.id, authorName: 'Администратор', text, link: extractLink(text) });
+  const link = extractLink(text);
+  const stripped = stripLinkFromText(text, [], link);
+  const promo = createPromo({
+    userId: ctx.from.id,
+    authorName: 'Администратор',
+    text: stripped.text,
+    link,
+  });
   await show(ctx, rich()
     .bold('🎁 Рассылка акции запущена…').nl(2)
     .plain('Отправляю всем подписанным жильцам.')
@@ -340,13 +373,15 @@ promoComposer.on(['message:photo', 'message:text'], async (ctx, next) => {
   }
 
   clearPendingInput(ctx.from.id);
+  const link = extractLink(rawText, rawEntities);
+  const stripped = stripLinkFromText(rawText, entities, link);
   const promo = createPromo({
     userId: ctx.from.id,
     authorName: 'Администратор',
-    text: rawText,
-    entities,
+    text: stripped.text,
+    entities: stripped.entities,
     photo,
-    link: extractLink(rawText, rawEntities),
+    link,
   });
 
   await show(ctx, rich()
