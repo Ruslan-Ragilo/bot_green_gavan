@@ -282,7 +282,7 @@ promoComposer.callbackQuery(/^promo:close:(\d+)$/, async (ctx) => {
   await showPromosHome(ctx);
 });
 
-// Клик по «🔗 Показать ссылку»: пишем аналитику и заменяем кнопку на реальный URL
+// Клик по «🔗 Показать ссылку»: пишем аналитику, показываем ссылку текстом и меняем кнопку на реальную
 promoComposer.callbackQuery(/^promo:link:(\d+)$/, async (ctx) => {
   const promo = getPromo(Number(ctx.match[1]));
   if (!promo || !promo.link) {
@@ -291,17 +291,33 @@ promoComposer.callbackQuery(/^promo:link:(\d+)$/, async (ctx) => {
 
   markPromoClick(ctx.from.id, promo.id);
 
-  const rows = ctx.callbackQuery.message?.reply_markup?.inline_keyboard;
-  if (rows) {
-    const keyboard = rows.map(row => row.map(btn =>
-      btn.callback_data === `promo:link:${promo.id}`
-        ? { text: '🔗 Открыть акцию', url: promo.link }
-        : btn
-    ));
-    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: keyboard } }).catch(() => {});
+  // 1. Кнопку-«обманку» меняем на настоящую ссылку
+  const rows = ctx.callbackQuery.message?.reply_markup?.inline_keyboard || [];
+  const keyboard = rows.map(row => row.map(btn =>
+    btn.callback_data === `promo:link:${promo.id}`
+      ? { text: '🔗 Открыть акцию', url: promo.link }
+      : btn
+  ));
+  const markup = keyboard.length ? { inline_keyboard: keyboard } : undefined;
+
+  // 2. И показываем саму ссылку в тексте, чтобы было понятно, что произошло
+  const built = rich()
+    .bold('🎁 Акция').nl(2)
+    .rich(promo.text, promo.entities).nl(2)
+    .plain(`🔗 ${promo.link}`)
+    .build(promo.photo ? CAPTION_LIMIT : 4096);
+
+  try {
+    if (promo.photo) {
+      await ctx.editMessageCaption(built.text, { caption_entities: built.entities, reply_markup: markup });
+    } else {
+      await ctx.editMessageText(built.text, { entities: built.entities, reply_markup: markup });
+    }
+  } catch (_) {
+    // Сообщение могло устареть/измениться — клик всё равно уже посчитан
   }
 
-  await ctx.answerCallbackQuery({ text: 'Ссылка ниже 👇' });
+  await ctx.answerCallbackQuery({ text: 'Ссылка теперь в сообщении 👇' });
 });
 
 // ── Превью и черновики перед отправкой ────────────────────
