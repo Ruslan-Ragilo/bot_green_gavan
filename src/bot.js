@@ -18,6 +18,7 @@ import { signalsComposer } from './handlers/signals.js';
 import { promoComposer } from './handlers/promos.js';
 import { omaComposer } from './handlers/oma.js';
 import { resetPendingInputMiddleware } from './utils/pendingInput.js';
+import { safeCallbackAnswers } from './utils/safeCallback.js';
 import { reportError } from './services/errorReporter.js';
 import { USER_COMMANDS, ADMIN_COMMANDS, syncMakerCommands, syncServiceProviderCommands } from './services/botCommands.js';
 import { getAllMakers } from './db/repositories/makers.js';
@@ -41,6 +42,10 @@ export function createBot() {
   bot.catch((err) => {
     const desc = err.error?.description || err.error?.message || err.message || '';
     if (desc.includes('message is not modified')) {
+      return;
+    }
+    // Устаревшее нажатие кнопки — не ошибка бота, не отчитываемся
+    if (desc.includes('query is too old') || desc.includes('query ID is invalid')) {
       return;
     }
     const ctx = err.ctx;
@@ -84,6 +89,9 @@ export function createBot() {
 
   // Сброс ожидания текстового ввода при навигации кнопками/командами
   bot.use(resetPendingInputMiddleware);
+
+  // Старые нажатия кнопок (после рестарта/паузы) не должны ломать обработчики
+  bot.use(safeCallbackAnswers);
 
   // Подключаем модули обработчиков
   bot.use(adminComposer);
