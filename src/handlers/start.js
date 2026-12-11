@@ -3,6 +3,7 @@ import { upsertUser, deleteUserData } from '../db/repositories/users.js';
 import { transportMenuKeyboard } from '../keyboards/transport.js';
 import { getCart } from '../db/repositories/cart.js';
 import { renderScreen } from '../utils/cleanChat.js';
+import { deliverActivePromosToUser } from './promos.js';
 
 export const startComposer = new Composer();
 
@@ -30,6 +31,9 @@ startComposer.command('start', async (ctx) => {
     parse_mode: 'Markdown',
     reply_markup: transportMenuKeyboard(cart.totalQuantity),
   });
+
+  // Новому жильцу — актуальные акции, которые вышли после его регистрации
+  await deliverActivePromosToUser(ctx);
 });
 
 // Возврат в главное меню

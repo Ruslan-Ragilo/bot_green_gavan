@@ -65,6 +65,32 @@ export function setPromosMuted(userId, muted) {
   }
 }
 
+// Отметить, что акция доставлена пользователю (source: broadcast | start)
+export function markPromoDelivered(userId, promoId, source = 'broadcast') {
+  db.prepare(`
+    INSERT OR IGNORE INTO promo_deliveries (user_id, promo_id, source)
+    VALUES (?, ?, ?)
+  `).run(userId, promoId, source);
+}
+
+// Акции, которые пользователь ещё не получал и которые вышли ПОСЛЕ его регистрации:
+// такие он не видел в рассылке (рассылка ушла только тем, кто был в боте на тот момент).
+export function getUndeliveredPromosForUser(userId, limit = 3) {
+  return db.prepare(`
+    SELECT p.* FROM promos p
+    JOIN users u ON u.telegram_id = ?
+    WHERE p.status = 'active'
+      AND (p.expires_at IS NULL OR p.expires_at > datetime('now'))
+      AND p.published_at < u.created_at
+      AND NOT EXISTS (
+        SELECT 1 FROM promo_deliveries d
+        WHERE d.user_id = u.telegram_id AND d.promo_id = p.id
+      )
+    ORDER BY p.published_at DESC, p.id DESC
+    LIMIT ?
+  `).all(userId, limit).map(mapPromo);
+}
+
 export function getPromoRecipientIds() {
   return db.prepare(`
     SELECT telegram_id FROM users

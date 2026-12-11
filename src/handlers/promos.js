@@ -14,6 +14,8 @@ import {
   setPromosMuted,
   getPromoRecipientIds,
   getPromoSubscribersCount,
+  markPromoDelivered,
+  getUndeliveredPromosForUser,
 } from '../db/repositories/promos.js';
 import { formatWhen } from '../services/makers.js';
 import { rich, cleanEntities } from '../utils/richText.js';
@@ -74,6 +76,7 @@ async function broadcastPromo(api, promo) {
   for (const recipientId of recipients) {
     try {
       await sendPromoMessage(api, recipientId, promo, kb);
+      markPromoDelivered(recipientId, promo.id, 'broadcast');
       sent += 1;
     } catch (_) {
       failed += 1;
@@ -85,6 +88,29 @@ async function broadcastPromo(api, promo) {
 
   console.log(`🎁 [Promo #${promo.id}] Рассылка завершена: доставлено ${sent}/${recipients.length} (ошибок: ${failed})`);
   return { sent, failed, total: recipients.length };
+}
+
+// Показать новому жильцу актуальные акции, которые вышли после его регистрации
+// (рассылка в тот момент ушла только тем, кто уже был в боте). Вызывается после /start.
+export async function deliverActivePromosToUser(ctx) {
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  // Отписавшимся не навязываем: раздел и так доступен по кнопке
+  if (isPromosMuted(userId)) return;
+
+  const promos = getUndeliveredPromosForUser(userId, 3);
+  if (promos.length === 0) return;
+
+  const kb = buildPromoPushKeyboard();
+  for (const promo of promos) {
+    try {
+      await sendPromoMessage(ctx.api, userId, promo, kb);
+      markPromoDelivered(userId, promo.id, 'start');
+    } catch (_) {
+      // /start не должен падать из-за акции — повторим при следующем заходе
+    }
+  }
 }
 
 // ── Главный экран раздела ─────────────────────────────────

@@ -271,6 +271,17 @@ CREATE TABLE IF NOT EXISTS promo_mutes (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+-- Кому какая акция уже доставлена: не дублируем рассылку и понимаем,
+-- что показать новому пользователю после /start (он зарегистрировался после публикации)
+CREATE TABLE IF NOT EXISTS promo_deliveries (
+  user_id INTEGER NOT NULL,
+  promo_id INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'broadcast',
+  delivered_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, promo_id)
+);
+CREATE INDEX IF NOT EXISTS idx_promo_deliveries_promo ON promo_deliveries(promo_id);
+
 -- «Услуги и красота»: мастера и специалисты ЖК (маникюр, массаж, брови и т.д.)
 CREATE TABLE IF NOT EXISTS service_providers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
