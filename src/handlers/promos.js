@@ -28,6 +28,10 @@ export const promoComposer = new Composer();
 const CAPTION_LIMIT = 1024;
 const MAX_LIST_BUTTONS = 15;
 const SEND_DELAY_MS = 35;
+const DRAFT_TTL_MS = 60 * 60 * 1000;
+
+// Черновики акций до подтверждения: id → { text, entities, photo, link, createdAt }
+const promoDrafts = new Map();
 
 function show(ctx, built, keyboard, options = {}) {
   return renderScreen(ctx, built.text, { entities: built.entities, reply_markup: keyboard }, options);
@@ -300,6 +304,56 @@ promoComposer.callbackQuery(/^promo:link:(\d+)$/, async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Ссылка ниже 👇' });
 });
 
+// ── Превью и черновики перед отправкой ────────────────────
+
+let draftSeq = 0;
+
+export function createDraft({ text, entities = [], photo = null, link = null }) {
+  const now = Date.now();
+  for (const [id, d] of promoDrafts) {
+    if (now - d.createdAt > DRAFT_TTL_MS) promoDrafts.delete(id);
+  }
+  const draft = { id: `d${now}${++draftSeq}`, text, entities, photo, link, createdAt: now };
+  promoDrafts.set(draft.id, draft);
+  return draft;
+}
+
+// Показать админу, как увидят сообщение пользователи, и спросить: разослать?
+async function sendPromoPreview(ctx, draft) {
+  const built = buildPromoPushContent(draft);
+  const kb = new InlineKeyboard();
+  if (draft.link) kb.text('🔗 Показать ссылку', `promo:pv_link:${draft.id}`).row();
+  kb.text('🔕 Отписаться от акций', `promo:pv_noop:${draft.id}`);
+
+  if (draft.photo) {
+    await ctx.api.sendPhoto(ctx.from.id, draft.photo, {
+      caption: built.text,
+      caption_entities: built.entities,
+      reply_markup: kb,
+    });
+  } else {
+    await ctx.api.sendMessage(ctx.from.id, built.text, {
+      entities: built.entities,
+      reply_markup: kb,
+    });
+  }
+
+  const count = getPromoSubscribersCount();
+  const info = rich()
+    .bold('👀 Превью акции').nl(2)
+    .plain('Выше — как сообщение увидят жильцы.').nl()
+    .plain(`Получателей: ${count}.`).nl()
+    .plain(draft.link ? `Ссылка в кнопке: ${draft.link}` : 'Ссылки нет — будет только текст и кнопка «Отписаться».');
+  const builtInfo = info.build(4096);
+
+  return renderScreen(ctx, builtInfo.text, {
+    entities: builtInfo.entities,
+    reply_markup: new InlineKeyboard()
+      .text(`🚀 Разослать (${count} чел.)`, `promo:send:${draft.id}`).row()
+      .text('✖️ Отмена', `promo:cancel:${draft.id}`),
+  });
+}
+
 // ── Создание рассылки (только админ) ──────────────────────
 
 async function promptPromo(ctx) {
@@ -307,6 +361,7 @@ async function promptPromo(ctx) {
   return show(ctx, rich()
     .bold('🎁 Новая рассылка акции').nl(2)
     .plain('Пришлите одним сообщением текст акции (можно с фото и форматированием) — он уйдёт всем подписанным жильцам.').nl(2)
+    .plain('Сначала покажу превью: разослать или отменить.').nl(2)
     .italic('Ссылку можно вставить в текст — бот спрячет её в кнопку «🔗 Показать ссылку», и клики по ней мы посчитаем.')
     .build(), new InlineKeyboard().text('✖️ Отмена', 'admin:main'));
 }
@@ -327,28 +382,8 @@ promoComposer.command('promo', async (ctx) => {
 
   const link = extractLink(text);
   const stripped = stripLinkFromText(text, [], link);
-  const promo = createPromo({
-    userId: ctx.from.id,
-    authorName: 'Администратор',
-    text: stripped.text,
-    link,
-  });
-  await show(ctx, rich()
-    .bold('🎁 Рассылка акции запущена…').nl(2)
-    .plain('Отправляю всем подписанным жильцам.')
-    .build(), new InlineKeyboard().text('◀️ В админку', 'admin:main'));
-
-  const stats = await broadcastPromo(ctx.api, promo);
-  await ctx.api.sendMessage(
-    ctx.from.id,
-    `✅ Акция #${promo.id} разослана: *${stats.sent}* из *${stats.total}* (ошибок: ${stats.failed})`,
-    {
-      parse_mode: 'Markdown',
-      reply_markup: new InlineKeyboard()
-        .text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row()
-        .text('🎁 Открыть «Акции и скидки»', 'promo:home'),
-    }
-  ).catch(() => {});
+  const draft = createDraft({ text: stripped.text, link });
+  await sendPromoPreview(ctx, draft);
 });
 
 // Приём текста/фото новой акции после кнопки или /promo без текста
@@ -375,29 +410,69 @@ promoComposer.on(['message:photo', 'message:text'], async (ctx, next) => {
   clearPendingInput(ctx.from.id);
   const link = extractLink(rawText, rawEntities);
   const stripped = stripLinkFromText(rawText, entities, link);
-  const promo = createPromo({
-    userId: ctx.from.id,
-    authorName: 'Администратор',
+  const draft = createDraft({
     text: stripped.text,
     entities: stripped.entities,
     photo,
     link,
   });
+  return sendPromoPreview(ctx, draft);
+});
 
-  await show(ctx, rich()
-    .bold('🎁 Рассылка акции запущена…').nl(2)
-    .plain('Отправляю всем подписанным жильцам.')
-    .build(), new InlineKeyboard().text('◀️ В админку', 'admin:main'));
+// ── Подтверждение/отмена из превью ────────────────────────
+
+promoComposer.callbackQuery(/^promo:send:(d\d+)$/, async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: '⛔ Доступ запрещён', show_alert: true });
+
+  const draft = promoDrafts.get(ctx.match[1]);
+  if (!draft || Date.now() - draft.createdAt > DRAFT_TTL_MS) {
+    promoDrafts.delete(ctx.match[1]);
+    return ctx.answerCallbackQuery({ text: 'Черновик устарел — начните заново', show_alert: true });
+  }
+
+  promoDrafts.delete(draft.id);
+  await ctx.answerCallbackQuery({ text: '🚀 Рассылка запущена…' });
+  await ctx.editMessageText('⏳ Отправляю акцию всем подписанным жильцам…').catch(() => {});
+
+  const promo = createPromo({
+    userId: ctx.from.id,
+    authorName: 'Администратор',
+    text: draft.text,
+    entities: draft.entities,
+    photo: draft.photo,
+    link: draft.link,
+  });
 
   const stats = await broadcastPromo(ctx.api, promo);
   await ctx.api.sendMessage(
     ctx.from.id,
-    `✅ Акция #${promo.id} разослана: *${stats.sent}* из *${stats.total}* (ошибок: ${stats.failed})`,
+    `✅ Акция #${promo.id} разослана: ${stats.sent} из ${stats.total} (ошибок: ${stats.failed})`,
     {
-      parse_mode: 'Markdown',
       reply_markup: new InlineKeyboard()
         .text('🗑 Закрыть акцию', `promo:close:${promo.id}`).row()
         .text('🎁 Открыть «Акции и скидки»', 'promo:home'),
     }
   ).catch(() => {});
+});
+
+promoComposer.callbackQuery(/^promo:cancel:(d\d+)$/, async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: '⛔ Доступ запрещён', show_alert: true });
+  promoDrafts.delete(ctx.match[1]);
+  await ctx.answerCallbackQuery({ text: 'Отменено' });
+  await ctx.editMessageText('❌ Акция не отправлена. Черновик удалён.', {
+    reply_markup: new InlineKeyboard().text('◀️ В админку', 'admin:main'),
+  }).catch(() => {});
+});
+
+// Кнопки в превью — только чтобы админ увидел, как это выглядит у пользователя
+promoComposer.callbackQuery(/^promo:pv_link:(d\d+)$/, async (ctx) => {
+  const draft = promoDrafts.get(ctx.match[1]);
+  await ctx.answerCallbackQuery({
+    text: draft?.link ? `Ссылка: ${draft.link}` : 'Ссылка не найдена',
+    show_alert: true,
+  });
+});
+
+promoComposer.callbackQuery(/^promo:pv_noop:(d\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery({ text: 'Это превью — кнопка заработает после отправки' });
 });
